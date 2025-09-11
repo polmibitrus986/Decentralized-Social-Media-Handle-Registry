@@ -9,6 +9,12 @@
 (define-constant err-insufficient-payment (err u105))
 (define-constant err-transfer-failed (err u106))
 
+(define-constant err-handle-reserved (err u107))
+(define-constant err-reservation-not-found (err u108))
+(define-constant err-reservation-expired (err u109))
+(define-constant reservation-period u144)
+(define-data-var reservation-fee uint u100000)
+
 (define-data-var next-token-id uint u1)
 (define-data-var registration-fee uint u1000000)
 (define-data-var min-handle-length uint u3)
@@ -166,6 +172,96 @@
         (asserts! (< new-min new-max) err-invalid-handle)
         (var-set min-handle-length new-min)
         (var-set max-handle-length new-max)
+        (ok true)
+    )
+)
+
+
+
+(define-map handle-reservations (string-ascii 64) {
+    reserver: principal,
+    reserved-at: uint,
+    expires-at: uint
+})
+
+(define-read-only (get-reservation (handle (string-ascii 64)))
+    (map-get? handle-reservations handle)
+)
+
+(define-read-only (is-reservation-active (handle (string-ascii 64)))
+    (match (map-get? handle-reservations handle)
+        reservation (> (get expires-at reservation) stacks-block-height)
+        false
+    )
+)
+
+(define-read-only (get-reservation-fee)
+    (var-get reservation-fee)
+)
+
+(define-public (reserve-handle (handle (string-ascii 64)))
+    (let (
+        (current-block stacks-block-height)
+        (expires-at (+ current-block reservation-period))
+        (fee (var-get reservation-fee))
+    )
+        (asserts! (is-valid-handle handle) err-invalid-handle)
+        (asserts! (is-handle-available handle) err-handle-exists)
+        (asserts! (not (is-reservation-active handle)) err-handle-reserved)
+        (asserts! (>= (stx-get-balance tx-sender) fee) err-insufficient-payment)
+        
+        (try! (stx-transfer? fee tx-sender contract-owner))
+        
+        (map-set handle-reservations handle {
+            reserver: tx-sender,
+            reserved-at: current-block,
+            expires-at: expires-at
+        })
+        
+        (ok expires-at)
+    )
+)
+
+(define-public (register-reserved-handle (handle (string-ascii 64)))
+    (let (
+        (reservation (unwrap! (map-get? handle-reservations handle) err-reservation-not-found))
+        (reserver (get reserver reservation))
+        (expires-at (get expires-at reservation))
+        (token-id (var-get next-token-id))
+        (reg-fee (var-get registration-fee))
+        (res-fee (var-get reservation-fee))
+        (final-fee (- reg-fee res-fee))
+        (current-block stacks-block-height)
+    )
+        (asserts! (is-eq tx-sender reserver) err-not-token-owner)
+        (asserts! (> expires-at current-block) err-reservation-expired)
+        (asserts! (>= (stx-get-balance tx-sender) final-fee) err-insufficient-payment)
+        
+        (try! (stx-transfer? final-fee tx-sender contract-owner))
+        (try! (nft-mint? social-handle handle tx-sender))
+        
+        (map-delete handle-reservations handle)
+        (map-set handles-to-owners handle tx-sender)
+        (map-set owners-to-handles tx-sender handle)
+        (map-set handle-metadata handle {
+            created-at: current-block,
+            last-updated: current-block,
+            profile-url: none
+        })
+        
+        (var-set next-token-id (+ token-id u1))
+        (ok token-id)
+    )
+)
+
+(define-public (cancel-reservation (handle (string-ascii 64)))
+    (let (
+        (reservation (unwrap! (map-get? handle-reservations handle) err-reservation-not-found))
+        (reserver (get reserver reservation))
+    )
+        (asserts! (is-eq tx-sender reserver) err-not-token-owner)
+        
+        (map-delete handle-reservations handle)
         (ok true)
     )
 )
