@@ -15,6 +15,16 @@
 (define-constant reservation-period u144)
 (define-data-var reservation-fee uint u100000)
 
+(define-constant err-handle-expired (err u110))
+(define-constant err-invalid-lease-period (err u111))
+
+(define-data-var lease-fee-per-block uint u10)
+
+(define-constant lease-1-month u4320)
+(define-constant lease-3-months u12960)
+(define-constant lease-6-months u25920)
+(define-constant lease-12-months u51840)
+
 (define-data-var next-token-id uint u1)
 (define-data-var registration-fee uint u1000000)
 (define-data-var min-handle-length uint u3)
@@ -263,5 +273,73 @@
         
         (map-delete handle-reservations handle)
         (ok true)
+    )
+)
+
+
+(define-map handle-leases (string-ascii 64) {
+    expires-at: uint,
+    total-paid: uint
+})
+
+(define-read-only (get-handle-lease (handle (string-ascii 64)))
+    (map-get? handle-leases handle)
+)
+
+(define-read-only (is-handle-expired (handle (string-ascii 64)))
+    (match (map-get? handle-leases handle)
+        lease-info (<= (get expires-at lease-info) stacks-block-height)
+        false
+    )
+)
+
+(define-read-only (calculate-lease-cost (blocks uint))
+    (* blocks (var-get lease-fee-per-block))
+)
+
+(define-read-only (is-valid-lease-period (blocks uint))
+    (or 
+        (is-eq blocks lease-1-month)
+        (or
+            (is-eq blocks lease-3-months)
+            (or
+                (is-eq blocks lease-6-months)
+                (is-eq blocks lease-12-months)
+            )
+        )
+    )
+)
+
+(define-public (register-leased-handle (handle (string-ascii 64)) (lease-blocks uint))
+    (let (
+        (token-id (var-get next-token-id))
+        (reg-fee (var-get registration-fee))
+        (lease-cost (calculate-lease-cost lease-blocks))
+        (total-fee (+ reg-fee lease-cost))
+        (current-block stacks-block-height)
+        (expires-at (+ current-block lease-blocks))
+    )
+        (asserts! (is-valid-handle handle) err-invalid-handle)
+        (asserts! (is-valid-lease-period lease-blocks) err-invalid-lease-period)
+        (asserts! (or (is-handle-available handle) (is-handle-expired handle)) err-handle-exists)
+        (asserts! (>= (stx-get-balance tx-sender) total-fee) err-insufficient-payment)
+        
+        (try! (stx-transfer? total-fee tx-sender contract-owner))
+        (try! (nft-mint? social-handle handle tx-sender))
+        
+        (map-set handles-to-owners handle tx-sender)
+        (map-set owners-to-handles tx-sender handle)
+        (map-set handle-metadata handle {
+            created-at: current-block,
+            last-updated: current-block,
+            profile-url: none
+        })
+        (map-set handle-leases handle {
+            expires-at: expires-at,
+            total-paid: lease-cost
+        })
+        
+        (var-set next-token-id (+ token-id u1))
+        (ok {token-id: token-id, expires-at: expires-at})
     )
 )
