@@ -18,6 +18,17 @@
 (define-constant err-handle-expired (err u110))
 (define-constant err-invalid-lease-period (err u111))
 
+(define-constant err-badge-already-exists (err u112))
+(define-constant err-badge-not-found (err u113))
+(define-constant err-unauthorized-badge (err u114))
+
+(define-constant badge-verified u1)
+(define-constant badge-early-adopter u2)
+(define-constant badge-premium u3)
+(define-constant badge-veteran u4)
+
+(define-data-var premium-badge-fee uint u5000000)
+
 (define-data-var lease-fee-per-block uint u10)
 
 (define-constant lease-1-month u4320)
@@ -341,5 +352,81 @@
         
         (var-set next-token-id (+ token-id u1))
         (ok {token-id: token-id, expires-at: expires-at})
+    )
+)
+
+(define-map handle-badges 
+    {handle: (string-ascii 64), badge-id: uint}
+    {awarded-at: uint, awarded-by: principal}
+)
+
+(define-read-only (has-badge (handle (string-ascii 64)) (badge-id uint))
+    (is-some (map-get? handle-badges {handle: handle, badge-id: badge-id}))
+)
+
+(define-read-only (get-badge-info (handle (string-ascii 64)) (badge-id uint))
+    (map-get? handle-badges {handle: handle, badge-id: badge-id})
+)
+
+(define-read-only (get-premium-badge-fee)
+    (var-get premium-badge-fee)
+)
+
+(define-read-only (is-veteran-eligible (handle (string-ascii 64)))
+    (match (map-get? handle-metadata handle)
+        metadata (>= (- stacks-block-height (get created-at metadata)) u52560)
+        false
+    )
+)
+
+(define-public (award-verified-badge (handle (string-ascii 64)))
+    (let (
+        (owner (unwrap! (map-get? handles-to-owners handle) err-handle-not-found))
+        (current-block stacks-block-height)
+    )
+        (asserts! (is-eq tx-sender contract-owner) err-owner-only)
+        (asserts! (not (has-badge handle badge-verified)) err-badge-already-exists)
+        
+        (map-set handle-badges 
+            {handle: handle, badge-id: badge-verified}
+            {awarded-at: current-block, awarded-by: contract-owner}
+        )
+        (ok true)
+    )
+)
+
+(define-public (claim-premium-badge (handle (string-ascii 64)))
+    (let (
+        (owner (unwrap! (map-get? handles-to-owners handle) err-handle-not-found))
+        (fee (var-get premium-badge-fee))
+        (current-block stacks-block-height)
+    )
+        (asserts! (is-eq tx-sender owner) err-not-token-owner)
+        (asserts! (not (has-badge handle badge-premium)) err-badge-already-exists)
+        (asserts! (>= (stx-get-balance tx-sender) fee) err-insufficient-payment)
+        
+        (try! (stx-transfer? fee tx-sender contract-owner))
+        (map-set handle-badges 
+            {handle: handle, badge-id: badge-premium}
+            {awarded-at: current-block, awarded-by: tx-sender}
+        )
+        (ok true)
+    )
+)
+
+(define-public (claim-veteran-badge (handle (string-ascii 64)))
+    (let (
+        (owner (unwrap! (map-get? handles-to-owners handle) err-handle-not-found))
+        (current-block stacks-block-height)
+    )
+        (asserts! (is-eq tx-sender owner) err-not-token-owner)
+        (asserts! (not (has-badge handle badge-veteran)) err-badge-already-exists)
+        (asserts! (is-veteran-eligible handle) err-unauthorized-badge)
+        
+        (map-set handle-badges 
+            {handle: handle, badge-id: badge-veteran}
+            {awarded-at: current-block, awarded-by: tx-sender}
+        )
+        (ok true)
     )
 )
